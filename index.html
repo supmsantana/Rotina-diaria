@@ -578,6 +578,17 @@
     opacity:0; pointer-events:none; transition:opacity .2s;
   }
   .toast.visivel{ opacity:1; }
+  .item.com-sub{ flex-wrap:wrap; }
+  .item.com-sub .miolo{ cursor:pointer; }
+  .sublista{
+    flex:0 0 100%; display:flex; flex-direction:column; gap:2px;
+    margin-top:6px; border-top:1px solid var(--panel-border); padding-top:6px;
+  }
+  .sub-linha{ display:flex; align-items:center; gap:10px; padding:10px 4px; font-size:14px; cursor:pointer; }
+  .sub-linha .check{ width:22px; height:22px; border-radius:6px; font-size:12px; }
+  .sub-linha.marcado span{ color:var(--text-dim); text-decoration:line-through; }
+  .sub-linha.marcado .check{ background:var(--ok); border-color:var(--ok); color:#04220c; }
+  .badge.prog{ background:var(--panel-border); color:var(--text); }
 </style>
 </head>
 <body>
@@ -655,6 +666,11 @@
     <div class="campo">
       <label>Observação (opcional)</label>
       <textarea id="novaNota" placeholder="ex: ligar para o fornecedor, número do contrato"></textarea>
+    </div>
+
+    <div class="campo">
+      <label>Check-list (um item por linha, opcional)</label>
+      <textarea id="novosSub" placeholder="ex:&#10;Conferir extintores&#10;Conferir lanternas&#10;Assinar a folha"></textarea>
     </div>
 
     <div class="campo">
@@ -903,6 +919,7 @@ function atualizarPendencias(){
     // limpa remarcações e adiamentos de dias que já passaram
     if(novo.remarcada && novo.remarcada.data < hj) delete novo.remarcada;
     if(novo.ignoradaEm && novo.ignoradaEm < hj) delete novo.ignoradaEm;
+    if(novo.subMarcados && novo.subMarcados.data < hj) delete novo.subMarcados;
     // tarefa diária não acumula: fica uma vez só, como atrasada de ontem
     if(item.tipo === 'diaria' && novo.pendenteDesde && novo.pendenteDesde < ontem) novo.pendenteDesde = ontem;
     if(est || Object.keys(novo).length) estados[item.id] = novo;
@@ -1063,6 +1080,35 @@ function excluirItem(item){
   render();
 }
 
+// --- Subitens de check-list ---
+// item.subitens = ['texto', ...]; os marcados ficam em estados[id].subMarcados = { data, idx:[...] }
+// e só valem para a data de hoje, então voltam desmarcados na próxima ocorrência.
+const expandidos = new Set();
+
+function subitensDe(item){
+  return Array.isArray(item.subitens) ? item.subitens.filter(x => typeof x === 'string' && x.trim()) : [];
+}
+function marcadosHoje(item){
+  const e = estados[item.id];
+  return (e && e.subMarcados && e.subMarcados.data === hojeStr() && Array.isArray(e.subMarcados.idx)) ? e.subMarcados.idx : [];
+}
+function alternarSub(item, i){
+  const subs = subitensDe(item);
+  const hj = hojeStr();
+  const est = estados[item.id] || {};
+  const idx = marcadosHoje(item).slice();
+  const pos = idx.indexOf(i);
+  if(pos === -1) idx.push(i); else idx.splice(pos, 1);
+  est.subMarcados = { data: hj, idx };
+  estados[item.id] = est;
+  salvarEstados(estados);
+  const todos = subs.length > 0 && subs.every((_, k) => idx.includes(k));
+  const feito = est.ultimaConclusao === hj;
+  if(todos && !feito){ toggleConcluido(item); mostrarToast('Check-list completo. Tarefa concluída.'); return; }
+  if(!todos && feito){ toggleConcluido(item); return; }
+  render();
+}
+
 function montarCard(info, opcoes){
   const { item, estado, referencia } = info;
   const div = document.createElement('div');
@@ -1080,13 +1126,20 @@ function montarCard(info, opcoes){
   const est0 = estados[item.id] || {};
   const badgeRem = (est0.remarcada && est0.remarcada.data >= hojeStr()) ? '<span class="badge remarcada">remarcada</span>' : '';
   const acoesAtr = !!(opcoes && opcoes.acoesAtrasada);
+  const subs = subitensDe(item);
+  const hojeValido = estado === 'pendente' || estado === 'feita' || (estado === 'atrasada' && referencia === hojeStr());
+  const podeExpandir = subs.length > 0 && !acoesAtr && hojeValido;
+  const marcados = podeExpandir ? marcadosHoje(item).filter(k => k < subs.length).length : 0;
+  const aberto = podeExpandir && expandidos.has(item.id);
+  const textoSub = subs.length === 0 ? '' :
+    (podeExpandir ? ` · Check-list ${marcados} de ${subs.length} ${aberto ? '▲' : '▼'}` : ` · Check-list ${subs.length} itens`);
   const mostraCheck = !acoesAtr && (estado === 'atrasada' || estado === 'pendente' || estado === 'feita');
   div.innerHTML = `
     ${mostraCheck ? `<div class="check">${estado === 'feita' ? '✓' : ''}</div>` : ''}
     <div class="hora">${horaExibida(item)}</div>
     <div class="miolo">
       <div class="texto">${escapeHtml(item.texto)}${badgeAmanha}${badgeEnc}${badgeRem}${badgeAtrasada}</div>
-      <div class="tag">${tagDoItem(item)}</div>
+      <div class="tag">${tagDoItem(item)}${textoSub}</div>
       ${item.nota ? `<div class="nota">${escapeHtml(item.nota)}</div>` : ''}
     </div>
     <div class="acoes-card">
@@ -1101,6 +1154,28 @@ function montarCard(info, opcoes){
   });
   div.querySelector('.editar').addEventListener('click', () => abrirForm(item));
   div.querySelector('.excluir').addEventListener('click', () => excluirItem(item));
+  if(podeExpandir){
+    div.classList.add('com-sub');
+    div.querySelector('.miolo').addEventListener('click', () => {
+      if(expandidos.has(item.id)) expandidos.delete(item.id); else expandidos.add(item.id);
+      render();
+    });
+    if(aberto){
+      const lista = document.createElement('div');
+      lista.className = 'sublista';
+      const marc = marcadosHoje(item);
+      subs.forEach((txt, k) => {
+        const lin = document.createElement('div');
+        const on = marc.includes(k);
+        lin.className = 'sub-linha' + (on ? ' marcado' : '');
+        lin.innerHTML = `<div class="check">${on ? '✓' : ''}</div><span></span>`;
+        lin.querySelector('span').textContent = txt;
+        lin.addEventListener('click', () => alternarSub(item, k));
+        lista.appendChild(lin);
+      });
+      div.appendChild(lista);
+    }
+  }
   if(!acoesAtr) return div;
 
   const wrap = document.createElement('div');
@@ -1432,6 +1507,7 @@ function abrirForm(item){
   $('novaHora').value = item ? item.hora : '08:00';
   $('novoTexto').value = item ? item.texto : '';
   $('novaNota').value = item && item.nota ? item.nota : '';
+  $('novosSub').value = item ? subitensDe(item).join('\n') : '';
   tipoSelecionado = item ? (item.tipo || 'diaria') : 'diaria';
   diasSelecionados = item && item.tipo === 'semanal' ? [...(item.dias || [])] : [];
   diasMesSelecionados = item && item.tipo === 'mensal' ? diasMesDe(item) : [];
@@ -1489,6 +1565,8 @@ $('btnSalvar').addEventListener('click', () => {
   const dados = { hora, texto, tipo: tipoSelecionado, alarme: $('chkAlarme').checked };
   const nota = $('novaNota').value.trim();
   if(nota) dados.nota = nota;
+  const subLinhas = $('novosSub').value.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 60);
+  if(subLinhas.length) dados.subitens = subLinhas;
   if(catSelecionada) dados.categoria = catSelecionada;
   if(tipoSelecionado === 'semanal') dados.dias = [...diasSelecionados].sort();
   if(tipoSelecionado === 'mensal') dados.diasMes = [...diasMesSelecionados].sort((a,b) => a-b);
@@ -1501,6 +1579,8 @@ $('btnSalvar').addEventListener('click', () => {
     const antigo = itens[idx];
     item = { id: antigo.id, ...dados };
     if(antigo.criadoEm) item.criadoEm = antigo.criadoEm;
+    // mudou a lista de subitens: recomeça as marcações
+    if(JSON.stringify(subitensDe(antigo)) !== JSON.stringify(subitensDe(item)) && estados[item.id]) delete estados[item.id].subMarcados;
     itens[idx] = item;
     // mudou horário ou repetição: recomeça o controle de atraso e de avisos
     if(antigo.hora !== hora || antigo.tipo !== tipoSelecionado){
@@ -1769,6 +1849,7 @@ $('ajuda').innerHTML =
   'Na aba Estatísticas você vê sua sequência de dias, o percentual cumprido e as tarefas que mais falham. ' +
   'Em Ferramentas: salve um backup das tarefas (para não perder se limpar o Chrome), restaure em outro aparelho, envie as tarefas para o app de agenda do celular (que toca alarme mesmo com este app fechado) e mantenha a tela acesa durante o turno. ' +
   'As atrasadas de dias anteriores ficam numa seção recolhida no topo da aba Hoje, com os botões Concluir, Remarcar (hoje ou amanhã) e Arquivar. Arquivar tira da lista e guarda no histórico. Tarefa diária não feita aparece uma vez só, como atrasada de ontem. ' +
+  'Para fazer um check-list, edite a tarefa e escreva os itens no campo Check-list, um por linha. Na tela do dia, toque no texto da tarefa para abrir os itens e marcar. Quando todos estiverem marcados a tarefa conclui sozinha, e os itens voltam desmarcados na próxima vez. Se preferir, toque na caixinha da tarefa para concluir mesmo sem marcar tudo. ' +
   'Atenção: os lembretes só disparam com o app aberto ou rodando em segundo plano. ' +
   'Se o Android fechar o app, o alarme não toca; ao abrir de novo, tarefas que passaram do horário aparecem como atrasadas.';
 
@@ -1881,7 +1962,10 @@ function restaurarBackup(texto){
   let obj;
   try{ obj = JSON.parse(texto); }catch(e){ return 'Arquivo inválido.'; }
   if(!obj || obj.app !== 'rotina-diaria' || !Array.isArray(obj.itens)) return 'Este arquivo não é um backup do Rotina Diária.';
-  const validos = obj.itens.filter(itemValido);
+  const validos = obj.itens.filter(itemValido).map(i => {
+    if(i.subitens !== undefined && !Array.isArray(i.subitens)){ const c = { ...i }; delete c.subitens; return c; }
+    return i;
+  });
   if(validos.length === 0 && obj.itens.length > 0) return 'Nenhuma tarefa válida no arquivo.';
   itens = validos;
   estados = (obj.estados && typeof obj.estados === 'object') ? obj.estados : {};
@@ -1934,7 +2018,12 @@ function gerarICS(){
     linhas.push('DTSTART:' + icsData(inicio, item.hora, 0));
     linhas.push('DTEND:' + icsData(inicio, item.hora, 15));
     linhas.push('SUMMARY:' + icsEscape(item.texto));
-    if(item.nota) linhas.push('DESCRIPTION:' + icsEscape(item.nota));
+    {
+      const partes = [];
+      if(item.nota) partes.push(item.nota);
+      subitensDe(item).forEach(x => partes.push('- ' + x));
+      if(partes.length) linhas.push('DESCRIPTION:' + icsEscape(partes.join('\n')));
+    }
     if(catPorId(item.categoria)) linhas.push('CATEGORIES:' + icsEscape(catPorId(item.categoria).nome));
     if(item.tipo === 'diaria') linhas.push('RRULE:FREQ=DAILY');
     if(item.tipo === 'semanal') linhas.push('RRULE:FREQ=WEEKLY;BYDAY=' + (item.dias || []).slice().sort().map(d => BYDAY[d]).join(','));
