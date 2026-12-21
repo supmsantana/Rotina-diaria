@@ -550,6 +550,34 @@
   .cat-row{ display:flex; flex-wrap:wrap; gap:6px; }
   .cat-ponto{ width:9px; height:9px; border-radius:50%; display:inline-block; }
   .item.com-cat{ border-left:4px solid var(--cat-cor); }
+  .bar-atrasadas{
+    width:100%; display:flex; align-items:center; justify-content:space-between;
+    background:var(--panel); border:1px solid var(--danger); color:var(--danger);
+    border-radius:12px; padding:12px 14px; font-family:'Rajdhani', sans-serif;
+    font-weight:700; font-size:16px; letter-spacing:0.4px; text-transform:uppercase;
+  }
+  .bar-atrasadas .seta{ font-size:14px; }
+  .box-atrasadas{ margin-bottom:16px; }
+  .lista-atrasadas{ display:flex; flex-direction:column; gap:10px; margin-top:10px; }
+  .item-wrap .item{ border-bottom-left-radius:0; border-bottom-right-radius:0; }
+  .acoes-atrasada{
+    display:flex; gap:6px; padding:8px; background:var(--panel);
+    border:1px solid var(--danger); border-top:none; border-radius:0 0 12px 12px;
+  }
+  .acoes-atrasada button{
+    flex:1; background:var(--bg); border:1px solid var(--panel-border); color:var(--text);
+    border-radius:8px; padding:10px 4px; font-family:'DM Sans', sans-serif; font-size:13px; font-weight:600;
+  }
+  .acoes-atrasada button.ok{ background:var(--ok); border-color:var(--ok); color:#04170a; }
+  .acoes-atrasada .rotulo{ flex:none; align-self:center; font-size:12px; color:var(--text-dim); padding:0 4px; }
+  .badge.remarcada{ background:var(--accent-dim); color:#00161c; }
+  .toast{
+    position:fixed; left:16px; right:16px; bottom:96px; z-index:60;
+    background:var(--panel); border:1px solid var(--accent); color:var(--text);
+    border-radius:10px; padding:12px 14px; font-size:13px; text-align:center;
+    opacity:0; pointer-events:none; transition:opacity .2s;
+  }
+  .toast.visivel{ opacity:1; }
 </style>
 </head>
 <body>
@@ -588,7 +616,11 @@
   </div>
 </div>
 
+<div class="box-atrasadas" id="atrasadasBox"></div>
+
 <div class="lista" id="lista"></div>
+
+<div class="toast" id="toast"></div>
 
 <div class="ferramentas">
   <h3>Ferramentas</h3>
@@ -712,6 +744,7 @@ const CATEGORIAS = [
   { id:'financas', nome:'Finanças', cor:'#f0883e' }
 ];
 const catPorId = (id) => CATEGORIAS.find(c => c.id === id) || null;
+const ARQUIVO_KEY = 'rotina_arquivo_v1';
 const MESES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 
 const $ = (id) => document.getElementById(id);
@@ -780,6 +813,10 @@ let historico = lerJSON(HISTORICO_KEY, {});
 let statsInicio = null;
 try{ statsInicio = localStorage.getItem(INICIO_KEY); if(!statsInicio){ statsInicio = dataStr(new Date()); localStorage.setItem(INICIO_KEY, statsInicio); } }catch(e){ statsInicio = dataStr(new Date()); }
 let sonecas = lerJSON(SONECAS_KEY, {});
+let arquivo = lerJSON(ARQUIVO_KEY, []);
+if(!Array.isArray(arquivo)) arquivo = [];
+let atrasadasAbertas = false;
+try{ atrasadasAbertas = localStorage.getItem('rotina_atrasadas_aberta') === '1'; }catch(e){}
 let abaAtual = 'hoje';
 let modoQuadro = 'colunas';
 try{ modoQuadro = localStorage.getItem('rotina_modo_quadro') || 'colunas'; }catch(e){}
@@ -795,7 +832,19 @@ let calAno = new Date().getFullYear();
 let calMes = new Date().getMonth();
 
 function ordenarPorHora(lista){
-  return [...lista].sort((a,b) => a.hora.localeCompare(b.hora));
+  return [...lista].sort((a,b) => horaEfetiva(a).localeCompare(horaEfetiva(b)));
+}
+
+// Hora que vale para a data (considera uma remarcação, que só muda aquela ocorrência)
+function horaEfetiva(item, dstr){
+  const est = estados[item.id];
+  const d = dstr || hojeStr();
+  return (est && est.remarcada && est.remarcada.data === d) ? est.remarcada.hora : item.hora;
+}
+// Hora para mostrar no cartão
+function horaExibida(item){
+  const est = estados[item.id];
+  return (est && est.remarcada && est.remarcada.data >= hojeStr()) ? est.remarcada.hora : item.hora;
 }
 
 // Dias do mês de um item mensal (aceita o formato antigo, com um único diaMes)
@@ -806,6 +855,11 @@ function diasMesDe(item){
 }
 
 function itemDevidoHoje(item, data){
+  const ds = dataStr(data);
+  const est = estados[item.id];
+  const remarcadaNaData = !!(est && est.remarcada && est.remarcada.data === ds);
+  if(est && est.ignoradaEm === ds) return remarcadaNaData;
+  if(remarcadaNaData) return true;
   if(item.tipo === 'semanal') return (item.dias || []).includes(data.getDay());
   if(item.tipo === 'mensal') return diasMesDe(item).includes(data.getDate());
   if(item.tipo === 'datas') return (item.datas || []).includes(dataStr(data));
@@ -814,7 +868,7 @@ function itemDevidoHoje(item, data){
 
 // Dias até a próxima ocorrência. 0 = hoje. null = nunca mais (ou não configurada).
 function diasAteProximaOcorrencia(item, hoje){
-  if(item.tipo === 'diaria') return 0;
+  if(item.tipo === 'diaria') return itemDevidoHoje(item, hoje) ? 0 : 1;
   if(item.tipo === 'datas'){
     const base = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
     let melhor = null;
@@ -838,21 +892,32 @@ function agoraStrDe(data){
 
 function atualizarPendencias(){
   const hoje = hojeDate();
+  const hj = hojeStr();
   const agoraStr = agoraStrDe(hoje);
+  const ontem = dataStr(new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() - 1));
   let mudou = false;
   itens.forEach(item => {
-    const est = estados[item.id] || {};
-    const concluidoHoje = est.ultimaConclusao === hojeStr();
-    if(!concluidoHoje && !est.pendenteDesde && itemDevidoHoje(item, hoje) && item.hora <= agoraStr){
-      estados[item.id] = { ...est, pendenteDesde: hojeStr() };
-      mudou = true;
+    const est = estados[item.id];
+    const antes = JSON.stringify(est || {});
+    const novo = { ...(est || {}) };
+    // limpa remarcações e adiamentos de dias que já passaram
+    if(novo.remarcada && novo.remarcada.data < hj) delete novo.remarcada;
+    if(novo.ignoradaEm && novo.ignoradaEm < hj) delete novo.ignoradaEm;
+    // tarefa diária não acumula: fica uma vez só, como atrasada de ontem
+    if(item.tipo === 'diaria' && novo.pendenteDesde && novo.pendenteDesde < ontem) novo.pendenteDesde = ontem;
+    if(est || Object.keys(novo).length) estados[item.id] = novo;
+    const concluidoHoje = novo.ultimaConclusao === hj;
+    if(!concluidoHoje && !novo.pendenteDesde && itemDevidoHoje(item, hoje) && horaEfetiva(item, hj) <= agoraStr){
+      novo.pendenteDesde = hj;
+      estados[item.id] = novo;
     }
+    if(JSON.stringify(estados[item.id] || {}) !== antes) mudou = true;
   });
   if(mudou) salvarEstados(estados);
 }
 
-function registrarHistorico(id, feito){
-  const hj = hojeStr();
+function registrarHistorico(id, feito, data){
+  const hj = data || hojeStr();
   const lista = new Set(historico[hj] || []);
   if(feito) lista.add(id); else lista.delete(id);
   historico[hj] = [...lista];
@@ -867,13 +932,80 @@ function toggleConcluido(item){
   }else{
     est.ultimaConclusao = hojeStr();
     registrarHistorico(item.id, true);
-    delete est.pendenteDesde;
+    // só a pendência de hoje some; uma atrasada de dias anteriores continua até ser resolvida
+    if(est.pendenteDesde && est.pendenteDesde >= hojeStr()) delete est.pendenteDesde;
     if(sonecas[item.id]){ delete sonecas[item.id]; gravarJSON(SONECAS_KEY, sonecas); }
   }
   estados[item.id] = est;
   salvarEstados(estados);
   atualizarPendencias();
   render();
+}
+
+function mostrarToast(texto){
+  const t = $('toast');
+  t.textContent = texto;
+  t.classList.add('visivel');
+  clearTimeout(mostrarToast._t);
+  mostrarToast._t = setTimeout(() => t.classList.remove('visivel'), 3500);
+}
+
+function proximaHoraCheia(){
+  const h = hojeDate().getHours() + 1;
+  return h > 23 ? '23:59' : String(h).padStart(2,'0') + ':00';
+}
+function amanhaStr(){
+  const h = hojeDate();
+  return dataStr(new Date(h.getFullYear(), h.getMonth(), h.getDate() + 1));
+}
+
+// Conclui uma ocorrência atrasada de dias anteriores (fica registrada no dia em que era devida)
+function concluirAtrasada(item){
+  const est = estados[item.id] || {};
+  const ref = est.pendenteDesde;
+  if(!ref) return;
+  delete est.pendenteDesde;
+  estados[item.id] = est;
+  salvarEstados(estados);
+  registrarHistorico(item.id, true, ref);
+  atualizarPendencias();
+  render();
+  mostrarToast('Atrasada concluída.');
+}
+
+// Tira da lista sem apagar: o registro fica guardado em rotina_arquivo_v1 (e entra no backup)
+function arquivarAtrasada(item){
+  const est = estados[item.id] || {};
+  const ref = est.pendenteDesde;
+  if(!ref) return;
+  arquivo.push({ id: item.id, texto: item.texto, hora: item.hora, categoria: item.categoria || '', tipo: item.tipo, desde: ref, arquivadaEm: hojeStr() });
+  if(arquivo.length > 500) arquivo = arquivo.slice(-500);
+  gravarJSON(ARQUIVO_KEY, arquivo);
+  delete est.pendenteDesde;
+  estados[item.id] = est;
+  salvarEstados(estados);
+  atualizarPendencias();
+  render();
+  mostrarToast('Arquivada. Continua no histórico.');
+}
+
+// Remarca só esta ocorrência (hoje na próxima hora cheia, ou amanhã no mesmo horário). A repetição não muda.
+function remarcarAtrasada(item, quando){
+  const est = estados[item.id] || {};
+  delete est.pendenteDesde;
+  if(quando === 'hoje'){
+    est.remarcada = { data: hojeStr(), hora: proximaHoraCheia() };
+    delete est.ignoradaEm;
+  }else{
+    est.remarcada = { data: amanhaStr(), hora: item.hora };
+    est.ignoradaEm = hojeStr();
+  }
+  estados[item.id] = est;
+  salvarEstados(estados);
+  limparDisparosDe(item.id);
+  atualizarPendencias();
+  render();
+  mostrarToast(quando === 'hoje' ? 'Remarcada para hoje às ' + est.remarcada.hora + '.' : 'Remarcada para amanhã às ' + item.hora + '.');
 }
 
 function classificarItem(item, hoje){
@@ -886,7 +1018,7 @@ function classificarItem(item, hoje){
   const devidoHoje = itemDevidoHoje(item, hoje);
   if(devidoHoje){
     if(est.ultimaConclusao === hojeStr()) return { coluna:'hoje-coluna', estado:'feita', diasAte:0 };
-    if(item.hora <= agoraStrDe(hoje)) return { coluna:'atrasada', estado:'atrasada', diasAte:0, referencia: hojeStr() };
+    if(horaEfetiva(item) <= agoraStrDe(hoje)) return { coluna:'atrasada', estado:'atrasada', diasAte:0, referencia: hojeStr() };
     return { coluna:'hoje-coluna', estado:'pendente', diasAte:0 };
   }
 
@@ -945,12 +1077,15 @@ function montarCard(info, opcoes){
       ? `<span class="badge atrasada">atrasada desde ${formatarDataCurta(referencia)}</span>`
       : '<span class="badge atrasada">atrasada</span>';
   }
-  const mostraCheck = estado === 'atrasada' || estado === 'pendente' || estado === 'feita';
+  const est0 = estados[item.id] || {};
+  const badgeRem = (est0.remarcada && est0.remarcada.data >= hojeStr()) ? '<span class="badge remarcada">remarcada</span>' : '';
+  const acoesAtr = !!(opcoes && opcoes.acoesAtrasada);
+  const mostraCheck = !acoesAtr && (estado === 'atrasada' || estado === 'pendente' || estado === 'feita');
   div.innerHTML = `
     ${mostraCheck ? `<div class="check">${estado === 'feita' ? '✓' : ''}</div>` : ''}
-    <div class="hora">${item.hora}</div>
+    <div class="hora">${horaExibida(item)}</div>
     <div class="miolo">
-      <div class="texto">${escapeHtml(item.texto)}${badgeAmanha}${badgeEnc}${badgeAtrasada}</div>
+      <div class="texto">${escapeHtml(item.texto)}${badgeAmanha}${badgeEnc}${badgeRem}${badgeAtrasada}</div>
       <div class="tag">${tagDoItem(item)}</div>
       ${item.nota ? `<div class="nota">${escapeHtml(item.nota)}</div>` : ''}
     </div>
@@ -960,10 +1095,41 @@ function montarCard(info, opcoes){
     </div>
   `;
   const check = div.querySelector('.check');
-  if(check) check.addEventListener('click', () => toggleConcluido(item));
+  if(check) check.addEventListener('click', () => {
+    if(estado === 'atrasada' && referencia && referencia < hojeStr()) concluirAtrasada(item);
+    else toggleConcluido(item);
+  });
   div.querySelector('.editar').addEventListener('click', () => abrirForm(item));
   div.querySelector('.excluir').addEventListener('click', () => excluirItem(item));
-  return div;
+  if(!acoesAtr) return div;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'item-wrap';
+  const barra = document.createElement('div');
+  barra.className = 'acoes-atrasada';
+  const botao = (txt, cls, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = txt; if(cls) b.className = cls;
+    b.addEventListener('click', fn);
+    barra.appendChild(b);
+  };
+  const barraPrincipal = () => {
+    barra.innerHTML = '';
+    botao('Concluir', 'ok', () => concluirAtrasada(item));
+    botao('Remarcar', '', barraRemarcar);
+    botao('Arquivar', '', () => arquivarAtrasada(item));
+  };
+  const barraRemarcar = () => {
+    barra.innerHTML = '';
+    const r = document.createElement('span'); r.className = 'rotulo'; r.textContent = 'Remarcar para'; barra.appendChild(r);
+    botao('Hoje', '', () => remarcarAtrasada(item, 'hoje'));
+    botao('Amanhã', '', () => remarcarAtrasada(item, 'amanha'));
+    botao('Voltar', '', barraPrincipal);
+  };
+  barraPrincipal();
+  wrap.appendChild(div);
+  wrap.appendChild(barra);
+  return wrap;
 }
 
 function itensVisiveis(){
@@ -1003,6 +1169,9 @@ function render(){
   lista.innerHTML = '';
   const hoje = hojeDate();
 
+  const caixaAtr = $('atrasadasBox');
+  caixaAtr.innerHTML = '';
+
   if(abaAtual === 'stats'){
     kpiRow.style.display = 'none';
     lista.className = 'lista';
@@ -1013,27 +1182,58 @@ function render(){
   if(abaAtual === 'hoje'){
     kpiRow.style.display = 'grid';
     lista.className = 'lista';
+    const hj = hojeStr();
 
+    // Atrasadas de dias anteriores: seção separada e recolhida
+    const atrasadas = itensVisiveis()
+      .filter(i => estados[i.id] && estados[i.id].pendenteDesde && estados[i.id].pendenteDesde < hj)
+      .sort((a,b) => estados[a.id].pendenteDesde.localeCompare(estados[b.id].pendenteDesde) || a.hora.localeCompare(b.hora));
+    if(atrasadas.length){
+      const cab = document.createElement('button');
+      cab.type = 'button';
+      cab.className = 'bar-atrasadas';
+      cab.innerHTML = `<span>Atrasadas (${atrasadas.length})</span><span class="seta">${atrasadasAbertas ? '▲' : '▼'}</span>`;
+      cab.addEventListener('click', () => {
+        atrasadasAbertas = !atrasadasAbertas;
+        try{ localStorage.setItem('rotina_atrasadas_aberta', atrasadasAbertas ? '1' : '0'); }catch(e){}
+        render();
+      });
+      caixaAtr.appendChild(cab);
+      if(atrasadasAbertas){
+        const l = document.createElement('div');
+        l.className = 'lista-atrasadas';
+        atrasadas.forEach(item => {
+          const info = { item, coluna:'atrasada', estado:'atrasada', diasAte:0, referencia: estados[item.id].pendenteDesde };
+          l.appendChild(montarCard(info, { acoesAtrasada:true }));
+        });
+        caixaAtr.appendChild(l);
+      }
+    }
+
+    // Hoje: só o que é de hoje, em ordem de horário
     const itensHoje = ordenarPorHora(
-      itensVisiveis().filter(i => itemDevidoHoje(i, hoje) || (estados[i.id] && estados[i.id].pendenteDesde))
+      itensVisiveis().filter(i => itemDevidoHoje(i, hoje) || (estados[i.id] && estados[i.id].pendenteDesde === hj))
     );
 
     if(itensHoje.length === 0){
       lista.innerHTML = '<div class="vazio">Nenhuma ação para hoje. Toque em + para cadastrar.</div>';
     }
 
+    const agoraStr = agoraStrDe(hoje);
     itensHoje.forEach(item => {
-      const info = { item, ...classificarItem(item, hoje) };
-      lista.appendChild(montarCard(info));
+      const est = estados[item.id] || {};
+      let estado = 'pendente';
+      if(est.ultimaConclusao === hj) estado = 'feita';
+      else if(est.pendenteDesde === hj || horaEfetiva(item, hj) <= agoraStr) estado = 'atrasada';
+      lista.appendChild(montarCard({ item, coluna:'hoje-coluna', estado, diasAte:0, referencia: hj }));
     });
 
     const total = itensHoje.length;
-    const feitos = itensHoje.filter(i => (estados[i.id] || {}).ultimaConclusao === hojeStr()).length;
+    const feitos = itensHoje.filter(i => (estados[i.id] || {}).ultimaConclusao === hj).length;
     $('kpiFeitos').textContent = `${feitos}/${total}`;
 
-    const agoraStr = agoraStrDe(hoje);
-    const proximo = itensHoje.find(i => i.hora >= agoraStr && (estados[i.id] || {}).ultimaConclusao !== hojeStr());
-    $('kpiProximo').textContent = proximo ? proximo.hora : '--:--';
+    const proximo = itensHoje.find(i => horaEfetiva(i, hj) >= agoraStr && (estados[i.id] || {}).ultimaConclusao !== hj);
+    $('kpiProximo').textContent = proximo ? horaEfetiva(proximo, hj) : '--:--';
 
   }else{
     kpiRow.style.display = 'none';
@@ -1395,7 +1595,7 @@ function abrirAlarme(){
   alarmeAtual = filaAlarmes.shift() || null;
   if(!alarmeAtual) return;
   const { item, soneca } = alarmeAtual;
-  $('alarmeHora').textContent = item.hora;
+  $('alarmeHora').textContent = horaEfetiva(item);
   $('alarmeTexto').textContent = item.texto;
   $('alarmeExtra').textContent = soneca ? 'Lembrete adiado' : '';
   $('alarmeAviso').textContent = filaAlarmes.length ? ('Mais ' + filaAlarmes.length + ' alarme(s) na fila') : '';
@@ -1483,7 +1683,7 @@ function notificar(corpo, tag){
 }
 
 function avisar(item, soneca){
-  notificar(`${item.hora} · ${item.texto}`, 'rotina-' + item.id);
+  notificar(`${horaEfetiva(item)} · ${item.texto}`, 'rotina-' + item.id);
   if(item.alarme !== false) mostrarAlarme(item, soneca);
 }
 
@@ -1507,7 +1707,7 @@ function checarLembretes(){
   itens.forEach(item => {
     const est = estados[item.id] || {};
     if(itemDevidoHoje(item, agora) && est.ultimaConclusao !== hj){
-      const delta = min - minutosDe(item.hora);
+      const delta = min - minutosDe(horaEfetiva(item, hj));
       const k = hj + '|h|' + item.id;
       if(delta >= 0 && delta < JANELA_MIN && !disparos[k]){
         disparos[k] = 1; mudou = true;
@@ -1568,6 +1768,7 @@ $('ajuda').innerHTML =
   'Você pode dar uma categoria colorida a cada tarefa e filtrar a lista por ela. ' +
   'Na aba Estatísticas você vê sua sequência de dias, o percentual cumprido e as tarefas que mais falham. ' +
   'Em Ferramentas: salve um backup das tarefas (para não perder se limpar o Chrome), restaure em outro aparelho, envie as tarefas para o app de agenda do celular (que toca alarme mesmo com este app fechado) e mantenha a tela acesa durante o turno. ' +
+  'As atrasadas de dias anteriores ficam numa seção recolhida no topo da aba Hoje, com os botões Concluir, Remarcar (hoje ou amanhã) e Arquivar. Arquivar tira da lista e guarda no histórico. Tarefa diária não feita aparece uma vez só, como atrasada de ontem. ' +
   'Atenção: os lembretes só disparam com o app aberto ou rodando em segundo plano. ' +
   'Se o Android fechar o app, o alarme não toca; ao abrir de novo, tarefas que passaram do horário aparecem como atrasadas.';
 
@@ -1652,7 +1853,7 @@ function renderStats(lista){
     </div>
     <div class="stat-bloco"><h3>Últimos 7 dias</h3><div class="barras">${barras}</div></div>
     <div class="stat-bloco"><h3>Tarefas que mais falharam (30 dias)</h3>${rank}</div>
-    <div class="stat-bloco"><div class="rot" style="font-size:11px;color:var(--text-dim)">Total concluído desde ${formatarDataCurta(statsInicio)}</div><div class="val" style="font-family:'DM Mono',monospace;font-size:26px;color:var(--accent)">${totalConcl}</div></div>
+    <div class="stat-bloco"><div class="rot" style="font-size:11px;color:var(--text-dim)">Total concluído desde ${formatarDataCurta(statsInicio)} (arquivadas: ${arquivo.length})</div><div class="val" style="font-family:'DM Mono',monospace;font-size:26px;color:var(--accent)">${totalConcl}</div></div>
     <div class="ajuda">As estatísticas começam a contar a partir do dia ${formatarDataCurta(statsInicio)}, quando este recurso foi instalado. Dias sem tarefas previstas não entram na conta.</div>
   `;
 }
@@ -1670,7 +1871,7 @@ function baixarArquivo(nome, conteudo, tipo){
 }
 
 function gerarBackup(){
-  return JSON.stringify({ app: 'rotina-diaria', versao: 1, exportadoEm: new Date().toISOString(), itens, estados, historico, statsInicio }, null, 2);
+  return JSON.stringify({ app: 'rotina-diaria', versao: 1, exportadoEm: new Date().toISOString(), itens, estados, historico, statsInicio, arquivo }, null, 2);
 }
 function itemValido(i){
   return i && typeof i.id === 'string' && /^\d{2}:\d{2}$/.test(i.hora || '') && typeof i.texto === 'string' &&
@@ -1689,6 +1890,8 @@ function restaurarBackup(texto){
     statsInicio = obj.statsInicio;
     try{ localStorage.setItem(INICIO_KEY, statsInicio); }catch(e){}
   }
+  arquivo = Array.isArray(obj.arquivo) ? obj.arquivo : [];
+  gravarJSON(ARQUIVO_KEY, arquivo);
   gravarJSON(HISTORICO_KEY, historico);
   disparos = {}; sonecas = {};
   salvarItens(itens); salvarEstados(estados);
